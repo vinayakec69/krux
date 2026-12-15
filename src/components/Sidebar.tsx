@@ -248,13 +248,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose, onNavigate })
             <button
               onClick={toggleDarkMode}
               aria-label="Toggle theme"
-              className={`relative w-12 h-6 rounded-full transition-colors duration-300 ${
-                darkMode ? 'bg-[#0B3B24]' : 'bg-[#D4E2D4]'
+              className={`relative w-12 h-6 rounded-full transition-colors duration-300 flex-shrink-0 ${
+                darkMode ? 'bg-[#14532D] border border-[#39FF14]/60' : 'bg-[#D4E2D4]'
               }`}
             >
               <span
-                className={`absolute top-0.5 w-5 h-5 rounded-full shadow transform transition-transform duration-300 ${
-                  darkMode ? 'translate-x-6 bg-[#39FF14]' : 'translate-x-0.5 bg-[#FFFDF7]'
+                className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full shadow transform transition-transform duration-300 ${
+                  darkMode ? 'translate-x-6 bg-[#39FF14]' : 'translate-x-0 bg-[#FFFDF7]'
                 }`}
               />
             </button>
