@@ -90,7 +90,7 @@ export const Home: React.FC<HomeProps> = ({ onNavigate }) => {
 
       {/* Spin Wheel Modal */}
       {spinModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center">
+        <div className="fixed inset-0 z-[60] flex items-end justify-center">
           <div className="absolute inset-0 bg-[#0B3B24]/60" onClick={() => setSpinModalOpen(false)} />
           <div className="relative w-full bg-[#FAF8F0] border-t-2 border-[#39FF14]/50 rounded-t-3xl p-6 pb-10 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">

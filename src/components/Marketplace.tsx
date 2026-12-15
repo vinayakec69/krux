@@ -189,7 +189,7 @@ export const Marketplace: React.FC = () => {
 
       {/* Cart Drawer */}
       {showCart && (
-        <div className="fixed inset-0 z-50">
+        <div className="fixed inset-0 z-[60]">
           <div className="absolute inset-0 bg-[#0B3B24]/55" onClick={() => !showCheckout && setShowCart(false)} />
           <div className="absolute bottom-0 left-0 right-0 bg-[#FAF8F0] border-t-2 border-[#39FF14]/40 rounded-t-3xl max-h-[85vh] overflow-hidden">
             {!showCheckout ? (

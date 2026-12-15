@@ -233,3 +233,15 @@ body {
   background-color: #072115 !important;
   border-color: #1A4D35 !important;
 }
+.dark [class*="bg-[#FAF8F0]"] {
+  background-color: #061A10 !important;
+}
+.dark [class*="bg-[#FFFDF7]"] {
+  background-color: #0A291A !important;
+}
+.dark [class*="text-[#0B3B24]"] {
+  color: #FAF8F0 !important;
+}
+.dark [class*="border-[#D4E2D4]"] {
+  border-color: #1A4D35 !important;
+}
