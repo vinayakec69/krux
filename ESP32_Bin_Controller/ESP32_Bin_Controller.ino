@@ -5,13 +5,14 @@
 #include "addons/TokenHelper.h"
 #include "addons/RTDBHelper.h"
 
+/* LEGACY PROTOTYPE: Use hardware/KRUX_Bin_Controller_Fixed/KRUX_Bin_Controller_Fixed.ino for production */
 /* 1. Define your WiFi Credentials */
-#define WIFI_SSID "krish"
-#define WIFI_PASSWORD "okkrishfine"
+#define WIFI_SSID "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
 /* 2. Define your Firebase Credentials */
-#define API_KEY "AIzaSyDUs4meTrtJKgNLy-YvRiufFX5NjymB-SM"
-#define DATABASE_URL "https://krux-ee1df-default-rtdb.firebaseio.com"
+#define API_KEY "YOUR_FIREBASE_WEB_API_KEY"
+#define DATABASE_URL "https://your-project-default-rtdb.firebaseio.com"
 
 /* 3. Define the KRUX Bin ID */
 // This matches the exact ID hardcoded in the prototype Scanner app

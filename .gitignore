@@ -1,10 +1,23 @@
 node_modules/
 dist/
 
-# Environment
+# Secrets & Hardware config
 .env
 .env.local
 .env.production
+.env.*.local
+secrets.h
+**/secrets.h
+google-services.json
+firebase-service-account*.json
+.vercel
+functions/lib/
+
+# Android binaries
+*.apk
+*.aab
+*.keystore
+*.jks
 
 # ML model artifacts (generate with ml/export/export_tfjs.py)
 public/models/*

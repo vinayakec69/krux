@@ -1,32 +1,13 @@
 #include <WiFi.h>
-#include <Firebase_ESP_Client.h>
-#include "addons/TokenHelper.h"
-#include "addons/RTDBHelper.h"
-
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
 #include <ESP32Servo.h>
 #include <Wire.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 
-// ============================================================
-//  CREDENTIALS
-// ============================================================
-#define WIFI_SSID       "krish"
-#define WIFI_PASSWORD   "okkrishfine"
-#define API_KEY         "AIzaSyDUs4meTrtJKgNLy-YvRiufFX5NjymB-SM"
-#define DATABASE_URL    "krux-ee1df-default-rtdb.firebaseio.com" // DO NOT add https:// here!
-#define BIN_ID          "KRUX_BIN_001"
-
-// ============================================================
-//  FIREBASE OBJECTS
-// ============================================================
-FirebaseData fbdo;
-FirebaseAuth auth;
-FirebaseConfig config;
-bool firebaseReady = false;
-unsigned long lastFirebaseCheck = 0;
-bool appConnected = false;
-unsigned long lastPrintTime = 0;
+// Create hardware/KRUX_Bin_Controller_Fixed/secrets.h from secrets.example.h
+#include "secrets.h"
 
 // ============================================================
 //  HARDWARE PINS
@@ -40,7 +21,7 @@ unsigned long lastPrintTime = 0;
 #define PIN_TILT_SERVO  26
 
 // ============================================================
-//  SERVO ANGLES & THRESHOLDS
+//  SERVO ANGLES & TIMING
 // ============================================================
 const int ANGLE_HOME    = 0;
 const int ANGLE_HOME_2  = 0;
@@ -50,11 +31,10 @@ const int TILT_DROP     = 30;
 const int ANGLE_PET     = 120;
 const int ANGLE_HDPE    = 60;
 const int ANGLE_PP      = 230;
-const int ANGLE_METAL   = 290;
+const int ANGLE_OTHER   = 290;
 
-const int THRESH_NO_PAPER = 100;
-const int THRESH_HDPE_MAX = 500;
-const int THRESH_PP_MAX   = 2000;
+const unsigned long POLL_INTERVAL_MS = 2000;
+const unsigned long DROP_TIMEOUT_MS  = 15000;
 
 Servo panServo1;
 Servo panServo2;
@@ -65,10 +45,13 @@ Servo tiltServo;
 #define OLED_RESET    -1
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
+unsigned long lastPollMs = 0;
+String lastProcessedSessionId = "";
+
 // ============================================================
 //  OLED HELPERS
 // ============================================================
-void oledMsg(String line1, String line2, String line3 = "") {
+void oledMsg(const String& line1, const String& line2, const String& line3 = "") {
   display.clearDisplay();
   display.setTextSize(1);
   display.setTextColor(WHITE);
@@ -79,7 +62,7 @@ void oledMsg(String line1, String line2, String line3 = "") {
   display.display();
 }
 
-void oledBig(String top, String bottom) {
+void oledBig(const String& top, const String& bottom) {
   display.clearDisplay();
   display.setTextColor(WHITE);
   display.setCursor(0, 0);
@@ -92,78 +75,134 @@ void oledBig(String top, String bottom) {
   display.display();
 }
 
-void updateOLED(String material, String footprint, int angle) {
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setCursor(0, 0);
-  display.println("ECO-SORT PRO V5.0");
-  display.drawLine(0, 10, 128, 10, WHITE);
-
-  if (material == "no paper") {
-    display.setTextSize(2);
-    display.setCursor(0, 30);
-    display.println("No plastic");
-  } else {
-    display.setTextSize(1);
-    display.setCursor(0, 20);
-    display.print("TYPE: ");
-    display.setTextSize(2);
-    display.println(material);
-    display.setTextSize(1);
-    display.setCursor(0, 45);
-    display.print("CO2: ");
-    display.println(footprint);
-    display.setCursor(0, 55);
-    display.print("Ang: ");
-    display.print(angle);
-    display.print(" deg");
-  }
-  display.display();
+// Extract simple string fields from JSON response without external libs
+String extractJsonString(const String& json, const String& key) {
+  String pattern = "\"" + key + "\"";
+  int keyPos = json.indexOf(pattern);
+  if (keyPos < 0) return "";
+  int colonPos = json.indexOf(':', keyPos + pattern.length());
+  if (colonPos < 0) return "";
+  int quoteStart = json.indexOf('"', colonPos + 1);
+  if (quoteStart < 0) return "";
+  int nullCheck = json.substring(colonPos + 1, quoteStart);
+  if (nullCheck.indexOf("null") >= 0) return "";
+  int quoteEnd = json.indexOf('"', quoteStart + 1);
+  if (quoteEnd < 0) return "";
+  return json.substring(quoteStart + 1, quoteEnd);
 }
 
-// ============================================================
-//  SETUP
-// ============================================================
+int getSmoothedOpticalReading() {
+  digitalWrite(PIN_LASER, HIGH);
+  delay(20);
+  long sum = 0;
+  for (int i = 0; i < 8; i++) {
+    sum += analogRead(PIN_SENSOR_ADC);
+    delay(4);
+  }
+  digitalWrite(PIN_LASER, LOW);
+  return (int)(sum / 8);
+}
+
+int targetAngleForMaterial(const String& material) {
+  if (material == "PET") return ANGLE_PET;
+  if (material == "HDPE") return ANGLE_HDPE;
+  if (material == "PP") return ANGLE_PP;
+  return ANGLE_OTHER;
+}
+
+void actuateChute(int targetAngle) {
+  if (targetAngle <= 180) {
+    panServo1.attach(PIN_PAN_SERVO_1, 500, 2400);
+    panServo1.write(targetAngle);
+    delay(1000);
+    panServo1.detach();
+
+    tiltServo.attach(PIN_TILT_SERVO, 500, 2400);
+    tiltServo.write(TILT_DROP);
+    delay(1000);
+    tiltServo.write(TILT_FLAT);
+    delay(600);
+    tiltServo.detach();
+
+    panServo1.attach(PIN_PAN_SERVO_1, 500, 2400);
+    panServo1.write(ANGLE_HOME);
+    delay(800);
+    panServo1.detach();
+  } else {
+    int servo2MappedAngle = min(180, targetAngle - 180);
+    panServo2.attach(PIN_PAN_SERVO_2, 500, 2400);
+    panServo2.write(servo2MappedAngle);
+    delay(1000);
+    panServo2.detach();
+
+    tiltServo.attach(PIN_TILT_SERVO, 500, 2400);
+    tiltServo.write(TILT_DROP);
+    delay(1000);
+    tiltServo.write(TILT_FLAT);
+    delay(600);
+    tiltServo.detach();
+
+    panServo2.attach(PIN_PAN_SERVO_2, 500, 2400);
+    panServo2.write(ANGLE_HOME_2);
+    delay(800);
+    panServo2.detach();
+  }
+}
+
+bool postDropConfirmation(const String& sessionId, bool irTriggered, int opticalAdc, bool metalDetected) {
+  WiFiClientSecure client;
+  client.setCACert(API_ROOT_CA);
+
+  HTTPClient http;
+  String url = String(BIN_API_BASE_URL) + "/api/bin-drop-event";
+  if (!http.begin(client, url)) {
+    Serial.println(">> HTTP begin failed for drop confirmation");
+    return false;
+  }
+
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("x-bin-api-key", BIN_API_KEY);
+
+  String payload = "{";
+  payload += "\"bin_id\":\"" + String(BIN_ID) + "\",";
+  payload += "\"session_id\":\"" + sessionId + "\",";
+  payload += "\"ir_triggered\":" + String(irTriggered ? "true" : "false") + ",";
+  payload += "\"optical_adc\":" + String(opticalAdc) + ",";
+  payload += "\"metal_detected\":" + String(metalDetected ? "true" : "false");
+  payload += "}";
+
+  int code = http.POST(payload);
+  String resp = http.getString();
+  http.end();
+
+  Serial.printf(">> Drop POST HTTP %d: %s\n", code, resp.c_str());
+  return code >= 200 && code < 300;
+}
+
 void setup() {
   Serial.begin(115200);
-  delay(1000);
-  
-  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+  delay(800);
+
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
     Serial.println(F("SSD1306 allocation failed"));
   }
-  oledMsg("BOOTING...", "Connecting to WiFi");
+  oledMsg("KRUX BIN SECURE", "Connecting WiFi...");
 
   pinMode(PIN_SENSOR_ADC, INPUT);
   pinMode(PIN_INDUCTIVE, INPUT_PULLDOWN);
   pinMode(PIN_LASER, OUTPUT);
-  pinMode(PIN_IR_SENSOR, INPUT);
-
+  pinMode(PIN_IR_SENSOR, INPUT_PULLUP);
   digitalWrite(PIN_LASER, LOW);
 
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
   }
   Serial.println("\nWiFi connected.");
-  oledMsg("WIFI CONNECTED", "IP:", WiFi.localIP().toString());
+  oledMsg("WIFI ONLINE", WiFi.localIP().toString(), BIN_ID);
 
-  config.api_key = API_KEY;
-  config.database_url = DATABASE_URL;
-  config.token_status_callback = tokenStatusCallback;
-
-  // Sign up anonymously (Required to prevent 400 Bad Request)
-  if (Firebase.signUp(&config, &auth, "", "")) {
-    Serial.println(">> Firebase Auth: Anonymous Sign Up OK");
-  } else {
-    Serial.print(">> Firebase Auth ERROR: ");
-    Serial.println(config.signer.signupError.message.c_str());
-  }
-
-  Firebase.begin(&config, &auth);
-  Firebase.reconnectWiFi(true);
-
-  // Initialize Servos
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
   ESP32PWM::allocateTimer(2);
@@ -172,176 +211,102 @@ void setup() {
   panServo1.setPeriodHertz(50);
   panServo1.attach(PIN_PAN_SERVO_1, 500, 2400);
   panServo1.write(ANGLE_HOME);
-  delay(500);
+  delay(400);
   panServo1.detach();
 
   panServo2.setPeriodHertz(50);
   panServo2.attach(PIN_PAN_SERVO_2, 500, 2400);
   panServo2.write(ANGLE_HOME_2);
-  delay(500);
+  delay(400);
   panServo2.detach();
 
   tiltServo.setPeriodHertz(50);
   tiltServo.attach(PIN_TILT_SERVO, 500, 2400);
   tiltServo.write(TILT_FLAT);
-  delay(500);
+  delay(400);
   tiltServo.detach();
 
   analogSetAttenuation(ADC_11db);
-
-  Serial.println("========== SETUP COMPLETE ==========");
-  oledMsg("READY - WAITING", "for app to", "connect...");
+  delay(800);
+  oledMsg("READY", BIN_ID, "Scan QR in KRUX App");
 }
 
-// ============================================================
-//  SENSOR READING
-// ============================================================
-int getSmoothedReading() {
-  digitalWrite(PIN_LASER, HIGH);
-  delayMicroseconds(500);
-  int sum = 0;
-  for (int i = 0; i < 10; i++) {
-    sum += analogRead(PIN_SENSOR_ADC);
-  }
-  digitalWrite(PIN_LASER, LOW);
-  return sum / 10;
-}
-
-// ============================================================
-//  NOTIFY APP AFTER DROP
-// ============================================================
-void notifyAppDropCompleted(int coins) {
-  if (Firebase.ready()) {
-    String path = "/drop_events/" + String(BIN_ID);
-    FirebaseJson json;
-    json.set("status", "confirmed");
-    json.set("krux_earned", coins);
-    if (Firebase.RTDB.setJSON(&fbdo, path.c_str(), &json)) {
-      Serial.println(">> Firebase: Drop event sent to app!");
-    } else {
-      Serial.print(">> Firebase drop event ERROR: ");
-      Serial.println(fbdo.errorReason());
-    }
-  }
-}
-
-// ============================================================
-//  MAIN LOOP
-// ============================================================
 void loop() {
-  int sensorValue = getSmoothedReading();
-  int irState     = digitalRead(PIN_IR_SENSOR);
-  bool metalDetected = (digitalRead(PIN_INDUCTIVE) == HIGH);
-
-  String currentMaterial  = "no paper";
-  String currentFootprint = "--";
-  String isMetalString    = "no";
-  int targetAngle = ANGLE_HOME;
-  int kruxCoins   = 0;
-
-  // ---- Classification ----
-  if (metalDetected) {
-    currentMaterial = "METAL"; currentFootprint = "1.85 kg CO2/kg";
-    targetAngle = ANGLE_METAL; kruxCoins = 5;
-  } else if (sensorValue <= THRESH_NO_PAPER) {
-    currentMaterial = "no paper"; currentFootprint = "--";
-    targetAngle = ANGLE_HOME; kruxCoins = 0;
-  } else if (sensorValue <= THRESH_HDPE_MAX) {
-    currentMaterial = "HDPE"; currentFootprint = "1.19 MTCO2E/Ton";
-    targetAngle = ANGLE_HDPE; kruxCoins = 12;
-  } else if (sensorValue <= THRESH_PP_MAX) {
-    currentMaterial = "PP"; currentFootprint = "0.84 kg CO2/kg";
-    targetAngle = ANGLE_PP; kruxCoins = 11;
-  } else {
-    currentMaterial = "PET"; currentFootprint = "2.15 kg CO2/kg";
-    targetAngle = ANGLE_PET; kruxCoins = 15;
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.reconnect();
+    delay(1000);
+    return;
   }
 
-  // ---- Periodic Screen Update ----
-  if (millis() - lastPrintTime > 2000) {
-    if (!appConnected) {
-      updateOLED("WAITING", "for app..", 0);
-    } else {
-      updateOLED(currentMaterial, currentFootprint, targetAngle);
-    }
-    lastPrintTime = millis();
+  unsigned long now = millis();
+  if (now - lastPollMs < POLL_INTERVAL_MS) {
+    delay(50);
+    return;
+  }
+  lastPollMs = now;
+
+  WiFiClientSecure client;
+  client.setCACert(API_ROOT_CA);
+
+  HTTPClient http;
+  String pollUrl = String(BIN_API_BASE_URL) + "/api/bin-poll?bin_id=" + String(BIN_ID);
+  if (!http.begin(client, pollUrl)) {
+    return;
+  }
+  http.addHeader("x-bin-api-key", BIN_API_KEY);
+  int httpCode = http.GET();
+  String body = httpCode == 200 ? http.getString() : "";
+  http.end();
+
+  if (httpCode != 200 || body.length() == 0) {
+    return;
   }
 
-  // ============================================================
-  //  FIREBASE HANDSHAKE - Check every 3 seconds
-  // ============================================================
-  if (millis() > 5000 && millis() - lastFirebaseCheck > 3000) {
-    lastFirebaseCheck = millis();
+  if (body.indexOf("\"handshake_connected\":true") >= 0) {
+    oledBig("APP", "CONNECTED");
+    delay(1200);
+  }
 
-    if (Firebase.ready()) {
-      if (!firebaseReady) {
-        firebaseReady = true;
-        Serial.println(">> Firebase is READY. Polling for app connection...");
+  String sessionId = extractJsonString(body, "session_id");
+  String material  = extractJsonString(body, "material");
+
+  // Handle verified drop command only if this exact session hasn't already dropped
+  if (sessionId.length() > 0 && material.length() > 0 && sessionId != lastProcessedSessionId) {
+    oledMsg("INSERT PLASTIC", "Grade: " + material, "Drop within 15s");
+
+    bool irTriggered = false;
+    unsigned long waitStart = millis();
+    while (millis() - waitStart < DROP_TIMEOUT_MS) {
+      if (digitalRead(PIN_IR_SENSOR) == LOW) {
+        irTriggered = true;
+        break;
       }
-
-      String statusPath = "/bins/" + String(BIN_ID) + "/status";
-
-      if (Firebase.RTDB.getString(&fbdo, statusPath.c_str())) {
-        String status = fbdo.stringData();
-        
-        // APP IS REQUESTING CONNECTION
-        if (status == "requesting_connection") {
-          Serial.println("\n>>> APP CONNECTED TO BIN SUCCESSFULLY! <<<\n");
-          oledBig("APP", "CONNECTED!");
-
-          // Reply back so the app unlocks its camera
-          if (Firebase.RTDB.setString(&fbdo, statusPath.c_str(), "connected")) {
-            Serial.println(">> Replied 'connected' to app. Handshake complete!");
-          }
-          appConnected = true;
-          delay(2000); 
-        }
-      }
+      delay(40);
     }
-  }
 
-  // ============================================================
-  //  ACTUATION - Only when IR triggers and material detected
-  // ============================================================
-  if (irState == LOW && currentMaterial != "no paper") {
-    if (targetAngle <= 180) {
-      panServo1.attach(PIN_PAN_SERVO_1, 500, 2400);
-      panServo1.write(targetAngle);
-      delay(1000);
-      panServo1.detach();
+    if (!irTriggered) {
+      oledMsg("DROP TIMEOUT", "No object detected", "Try scanning again");
+      lastProcessedSessionId = sessionId;
+      delay(2000);
+      oledMsg("READY", BIN_ID, "Scan QR in KRUX App");
+      return;
+    }
 
-      tiltServo.attach(PIN_TILT_SERVO, 500, 2400);
-      tiltServo.write(TILT_DROP);
-      delay(1000);
-      tiltServo.write(TILT_FLAT);
-      delay(600);
-      tiltServo.detach();
+    int opticalAdc = getSmoothedOpticalReading();
+    bool metalDetected = digitalRead(PIN_INDUCTIVE) == HIGH;
 
-      panServo1.attach(PIN_PAN_SERVO_1, 500, 2400);
-      panServo1.write(ANGLE_HOME);
-      delay(800);
-      panServo1.detach();
+    int angle = targetAngleForMaterial(material);
+    oledMsg("SORTING...", "Material: " + material, "Angle: " + String(angle));
+    actuateChute(angle);
+
+    if (postDropConfirmation(sessionId, true, opticalAdc, metalDetected)) {
+      lastProcessedSessionId = sessionId;
+      oledBig("VERIFIED", material);
     } else {
-      int servo2MappedAngle = targetAngle - 180;
-      panServo2.attach(PIN_PAN_SERVO_2, 500, 2400);
-      panServo2.write(servo2MappedAngle);
-      delay(1000);
-      panServo2.detach();
-
-      tiltServo.attach(PIN_TILT_SERVO, 500, 2400);
-      tiltServo.write(TILT_DROP);
-      delay(1000);
-      tiltServo.write(TILT_FLAT);
-      delay(600);
-      tiltServo.detach();
-
-      panServo2.attach(PIN_PAN_SERVO_2, 500, 2400);
-      panServo2.write(ANGLE_HOME_2);
-      delay(800);
-      panServo2.detach();
+      oledMsg("SYNC ERROR", "Retry check", sessionId.substring(0, 8));
     }
 
-    notifyAppDropCompleted(kruxCoins);
-    delay(1500);
+    delay(2000);
+    oledMsg("READY", BIN_ID, "Scan QR in KRUX App");
   }
 }

@@ -17,7 +17,7 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, onTabChange }
   ];
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-4 py-2 z-50">
+    <nav className="fixed bottom-0 left-0 right-0 bg-[#FFFDF7] border-t border-[#D4E2D4] px-4 py-2 z-50">
       <div className="flex items-center justify-around max-w-md mx-auto">
         {tabs.map(tab => {
           const Icon = tab.icon;
@@ -35,22 +35,22 @@ export const Navigation: React.FC<NavigationProps> = ({ activeTab, onTabChange }
             >
               {isScan ? (
                 <div className={cn(
-                  'w-14 h-14 rounded-full flex items-center justify-center transition-all duration-300',
+                  'w-14 h-14 rounded-full flex items-center justify-center transition-all duration-300 border-2',
                   isActive 
-                    ? 'bg-green-500 shadow-md shadow-green-200'
-                    : 'bg-green-600'
+                    ? 'bg-[#0B3B24] border-[#39FF14] shadow-md shadow-[#39FF14]/30'
+                    : 'bg-[#0B3B24] border-[#39FF14]/50'
                 )}>
-                  <Icon className="w-7 h-7 text-white" />
+                  <Icon className="w-7 h-7 text-[#39FF14]" />
                 </div>
               ) : (
                 <Icon className={cn(
                   'w-6 h-6 transition-colors duration-300',
-                  isActive ? 'text-green-500' : 'text-gray-400'
+                  isActive ? 'text-[#0B3B24]' : 'text-[#14532D]/45'
                 )} />
               )}
               <span className={cn(
                 'text-xs font-medium transition-colors duration-300',
-                isScan ? 'text-gray-500' : isActive ? 'text-green-500' : 'text-gray-400'
+                isScan ? 'text-[#0B3B24]' : isActive ? 'text-[#0B3B24] font-bold' : 'text-[#14532D]/50'
               )}>
                 {tab.label}
               </span>

@@ -1,7 +1,7 @@
-﻿import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
-import { getDatabase } from 'firebase/database';
+﻿import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { getFirestore, type Firestore } from 'firebase/firestore';
+import { getDatabase, type Database } from 'firebase/database';
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -13,23 +13,27 @@ const firebaseConfig = {
   databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL,
 };
 
-const missingKeys = Object.entries(firebaseConfig)
+export const missingFirebaseKeys = Object.entries(firebaseConfig)
   .filter(([, v]) => !v || v === 'undefined')
   .map(([k]) => k);
 
-let app: any = null;
-let auth: any = null;
-let db: any = null;
-let rtdb: any = null;
+export const isFirebaseConfigured = missingFirebaseKeys.length === 0;
 
-if (missingKeys.length > 0) {
-  console.error('[Firebase] Missing config:', missingKeys);
+let app: FirebaseApp | null = null;
+let auth: Auth | null = null;
+let db: Firestore | null = null;
+let rtdb: Database | null = null;
+let googleProvider: GoogleAuthProvider | null = null;
+
+if (!isFirebaseConfigured) {
+  console.error('[Firebase] Missing environment configuration keys:', missingFirebaseKeys.join(', '));
 } else {
   app = initializeApp(firebaseConfig);
   auth = getAuth(app);
   db = getFirestore(app);
   rtdb = getDatabase(app);
+  googleProvider = new GoogleAuthProvider();
+  googleProvider.setCustomParameters({ prompt: 'select_account' });
 }
 
-export { app, auth, db, rtdb };window.__FIREBASE_CONFIG = firebaseConfig; console.log('FIREBASE CONFIG:', firebaseConfig);
-
+export { app, auth, db, rtdb, googleProvider };

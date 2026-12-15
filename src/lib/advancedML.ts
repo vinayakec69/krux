@@ -2,7 +2,6 @@ import * as ort from 'onnxruntime-web';
 
 export class PlasticClassifier {
   private session: ort.InferenceSession | null = null;
-  private isInitializing = false;
   private initPromise: Promise<void> | null = null;
 
   // The 9 classes your custom YOLOv8 model was trained on
@@ -15,7 +14,6 @@ export class PlasticClassifier {
     if (this.session) return;
     if (this.initPromise) return this.initPromise;
 
-    this.isInitializing = true;
     this.initPromise = new Promise(async (resolve, reject) => {
       try {
         ort.env.wasm.numThreads = 1;
@@ -30,8 +28,6 @@ export class PlasticClassifier {
         console.error('Failed to load ONNX model:', error);
         this.session = null;
         reject(error);
-      } finally {
-        this.isInitializing = false;
       }
     });
 
@@ -111,7 +107,7 @@ export class PlasticClassifier {
     }
   }
 
-  private fallbackClassification(imageData: ImageData): { type: string; confidence: number; allScores: Record<string, number> } {
+  private fallbackClassification(_imageData: ImageData): { type: string; confidence: number; allScores: Record<string, number> } {
     const scores: Record<string, number> = {
       PET: 0, HDPE: 0, PVC: 0, LDPE: 0, PP: 0, PS: 0, OTHER: 0
     };
@@ -155,13 +151,6 @@ export class PlasticClassifier {
     }
 
     return new ort.Tensor('float32', float32Data, [1, 3, height, width]);
-  }
-
-  private softmax(arr: number[]): number[] {
-    const max = Math.max(...arr);
-    const exp = arr.map(x => Math.exp(x - max));
-    const sum = exp.reduce((a, b) => a + b, 0);
-    return exp.map(x => x / sum);
   }
 }
 

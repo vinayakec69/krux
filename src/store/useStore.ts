@@ -1,22 +1,22 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { ScanMetadata, checkForFraud } from '@/utils/fraudDetection';
-import { signupUser, loginUser, logoutUser, onAuthChange, getProfile, listenProfile } from '@/services/api';
-import { auth } from '@/firebase';
-import { signupSchema, loginSchema } from '@/utils/validation';
-import { hashPassword } from '@/utils/hashPassword';
-
-/** Shape of a user record stored in localStorage for offline/demo mode. */
-interface StoredUser {
-  id: string;
-  name: string;
-  email: string;
-  passwordHash: string;
-  location: string;
-  createdAt: number;
-}
-
-const LS_USERS_KEY = 'krux_users';
+import type { Unsubscribe } from 'firebase/firestore';
+import {
+  signupUser,
+  loginUser,
+  loginWithGoogle as apiLoginWithGoogle,
+  checkGoogleRedirectResult,
+  resendVerificationEmail,
+  reloadCurrentUser,
+  logoutUser,
+  onAuthChange,
+  getProfile,
+  listenProfile,
+  performServerAction,
+  getLeaderboard,
+  getUserOrders,
+} from '@/services/api';
+import { signupSchema, loginSchema, deliveryInfoSchema } from '@/utils/validation';
 
 export interface User {
   id: string;
@@ -33,31 +33,16 @@ export interface User {
   plasticRecycled: number;
   location: string;
   rank: number;
-  // Feature 1: Badges
   badges: string[];
-  // Feature 2: Challenges
   challengeProgress: Record<string, number>;
   lastChallengeReset: string | null;
-  // Feature 3: Streak Freeze
   streakFreezes: number;
-  // Feature 4: Spin Wheel
   lastSpinDate: string | null;
-  // Feature 5: Level / XP
   xp: number;
   level: number;
-  // Feature 6: Referral
   referralCode: string;
   referralCount: number;
-}
-
-export interface ScanRecord {
-  id: string;
-  userId: string;
-  plasticType: string;
-  timestamp: number;
-  metadata: ScanMetadata;
-  kruxEarned: number;
-  verified: boolean;
+  referredBy: string | null;
 }
 
 export interface Product {
@@ -102,7 +87,6 @@ export interface Order {
   createdAt: number;
 }
 
-// ── XP / Level constants ──────────────────────────────────────────────────────
 export const XP_PER_LEVEL = [
   0, 100, 250, 500, 900, 1400, 2100, 3000, 4200, 5700,
   7500, 10000, 13000, 17000, 22000, 28000, 35000, 43000, 52000, 62000,
@@ -115,118 +99,31 @@ export const LEVEL_NAMES = [
   'Eco Titan', 'Green God', 'Nature Spirit', 'Universe Guardian', 'Cosmic Eco', 'Infinity Hero',
 ];
 
-function computeLevel(xp: number): number {
-  let lv = 1;
-  for (let i = 1; i < XP_PER_LEVEL.length; i++) {
-    if (xp >= XP_PER_LEVEL[i]) lv = i + 1;
-    else break;
-  }
-  return Math.min(lv, 20);
-}
-
-// ── Badge constants ───────────────────────────────────────────────────────────
 export const ALL_BADGES: Record<string, { label: string; emoji: string; desc: string }> = {
-  first_scan:   { label: 'First Scan',     emoji: '🔬', desc: 'Complete your first scan' },
-  scans_10:     { label: '10 Scans',       emoji: '📦', desc: 'Complete 10 scans' },
-  scans_50:     { label: '50 Scans',       emoji: '🎯', desc: 'Complete 50 scans' },
-  scans_100:    { label: '100 Scans',      emoji: '💯', desc: 'Complete 100 scans' },
-  streak_7:     { label: '7-Day Streak',   emoji: '🔥', desc: 'Maintain a 7-day streak' },
-  streak_30:    { label: '30-Day Streak',  emoji: '🌟', desc: 'Maintain a 30-day streak' },
-  krux_100:     { label: '100 KRUX',       emoji: '💰', desc: 'Earn 100 KRUX total' },
-  krux_500:     { label: '500 KRUX',       emoji: '🏆', desc: 'Earn 500 KRUX total' },
-  eco_warrior:  { label: 'Eco Warrior',    emoji: '🦸', desc: 'Reach level 5' },
-  planet_savior:{ label: 'Planet Savior',  emoji: '🌍', desc: 'Reach level 10' },
+  first_scan:   { label: 'First Scan',    emoji: '🔬', desc: 'Complete your first scan' },
+  scans_10:     { label: '10 Scans',      emoji: '📦', desc: 'Complete 10 scans' },
+  scans_50:     { label: '50 Scans',      emoji: '🎯', desc: 'Complete 50 scans' },
+  scans_100:    { label: '100 Scans',     emoji: '💯', desc: 'Complete 100 scans' },
+  streak_7:     { label: '7-Day Streak',  emoji: '🔥', desc: 'Maintain a 7-day streak' },
+  streak_30:    { label: '30-Day Streak', emoji: '🌟', desc: 'Maintain a 30-day streak' },
+  krux_100:     { label: '100 KRUX',      emoji: '💰', desc: 'Earn 100 KRUX total' },
+  krux_500:     { label: '500 KRUX',      emoji: '🏆', desc: 'Earn 500 KRUX total' },
+  eco_warrior:  { label: 'Eco Warrior',   emoji: '🦸', desc: 'Reach level 5' },
+  planet_savior:{ label: 'Planet Savior', emoji: '🌍', desc: 'Reach level 10' },
 };
 
-// ── Challenge constants ───────────────────────────────────────────────────────
 export const DAILY_CHALLENGES = [
-  { id: 'scan_3',     label: 'Scan 3 items today',   target: 3,   reward: 20, type: 'daily' },
-  { id: 'earn_30',    label: 'Earn 30 KRUX today',   target: 30,  reward: 15, type: 'daily' },
-  { id: 'no_fraud',   label: 'Clean scan streak',    target: 2,   reward: 10, type: 'daily' },
+  { id: 'scan_3',   label: 'Scan 3 items today', target: 3,  reward: 20, type: 'daily' },
+  { id: 'earn_30',  label: 'Earn 30 KRUX today', target: 30, reward: 15, type: 'daily' },
+  { id: 'no_fraud', label: 'Clean scan streak',  target: 2,  reward: 10, type: 'daily' },
 ];
-export const WEEKLY_CHALLENGE = { id: 'scan_20_week', label: 'Scan 20 items this week', target: 20, reward: 100, type: 'weekly' };
-
-function generateReferralCode(id: string): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) & 0xffffff;
-  for (let i = 0; i < 6; i++) { code += chars[hash % chars.length]; hash = Math.floor(hash / chars.length) || (i * 7919); }
-  return code;
-}
-
-// ──────────────────────────────────────────────────────────────────────────────
-
-interface AppState {
-  // User State
-  user: User | null;
-  isAuthenticated: boolean;
-  isLoading: boolean;
-
-  // Scan State
-  scanRecords: ScanRecord[];
-  scanMetadataHistory: ScanMetadata[];
-
-  // Marketplace
-  products: Product[];
-  cart: { productId: string; quantity: number }[];
-  orders: Order[];
-
-  // Leaderboard
-  leaderboard: LeaderboardEntry[];
-
-  // UI State
-  activeTab: string;
-  showRewardAnimation: boolean;
-  pendingKrux: number;
-  newBadge: string | null;
-  levelUpTo: number | null;
-  darkMode: boolean;
-
-  // Auth Actions
-  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
-  logout: () => Promise<void>;
-  signup: (name: string, email: string, password: string, location: string) => Promise<{ success: boolean; error?: string }>;
-
-  // Scan Actions
-  addScan: (plasticType: string, metadata: ScanMetadata, kruxEarned: number) => Promise<{ success: boolean; message: string }>;
-  checkDuplicate: (metadata: ScanMetadata) => { isFraud: boolean; reason: string };
-
-  // Coin Actions
-  addKrux: (amount: number) => void;
-  deductKrux: (amount: number) => boolean;
-  setOptimisticKrux: (amount: number) => void;
-  revertOptimisticKrux: (amount: number) => void;
-
-  // Marketplace Actions
-  addToCart: (productId: string) => void;
-  removeFromCart: (productId: string) => void;
-  updateCartQuantity: (productId: string, quantity: number) => void;
-  checkout: (deliveryInfo: DeliveryInfo) => Promise<boolean>;
-
-  // UI Actions
-  setActiveTab: (tab: string) => void;
-  setShowRewardAnimation: (show: boolean) => void;
-  setLoading: (loading: boolean) => void;
-  dismissNewBadge: () => void;
-  dismissLevelUp: () => void;
-  toggleDarkMode: () => void;
-
-  // Streak & Freeze
-  updateStreak: () => void;
-  buyStreakFreeze: () => boolean;
-
-  // Engagement Features
-  spinWheel: () => number | null;
-  claimSpinReward: (prize: number) => void;
-  addXp: (amount: number) => void;
-  updateChallengeProgress: (challengeId: string, delta: number) => void;
-  resetChallengesIfNeeded: () => void;
-  registerReferral: () => void;
-
-  // Initialize
-  initializeApp: () => void;
-}
+export const WEEKLY_CHALLENGE = {
+  id: 'scan_20_week',
+  label: 'Scan 20 items this week',
+  target: 20,
+  reward: 100,
+  type: 'weekly',
+};
 
 const INITIAL_PRODUCTS: Product[] = [
   {
@@ -361,580 +258,501 @@ const INITIAL_PRODUCTS: Product[] = [
   },
 ];
 
-const MOCK_LEADERBOARD: LeaderboardEntry[] = [
-  { id: '1', name: 'EcoChampion',  avatar: '🏆', greenScore: 15420, location: 'Mumbai',    rank: 1, streak: 45 },
-  { id: '2', name: 'GreenWarrior', avatar: '🌿', greenScore: 12350, location: 'Delhi',     rank: 2, streak: 32 },
-  { id: '3', name: 'PlasticHunter',avatar: '🎯', greenScore: 10890, location: 'Bangalore', rank: 3, streak: 28 },
-  { id: '4', name: 'RecycleKing',  avatar: '👑', greenScore: 9540,  location: 'Chennai',   rank: 4, streak: 21 },
-  { id: '5', name: 'EarthSaver',   avatar: '🌍', greenScore: 8720,  location: 'Hyderabad', rank: 5, streak: 19 },
-  { id: '6', name: 'WasteNinja',   avatar: '🥷', greenScore: 7650,  location: 'Pune',      rank: 6, streak: 15 },
-  { id: '7', name: 'EcoHero99',    avatar: '🦸', greenScore: 6890,  location: 'Kolkata',   rank: 7, streak: 12 },
-  { id: '8', name: 'GreenVibes',   avatar: '✨', greenScore: 5430,  location: 'Ahmedabad', rank: 8, streak: 10 },
+const FALLBACK_LEADERBOARD: LeaderboardEntry[] = [
+  { id: 'demo-1', name: 'EcoChampion', avatar: '🏆', greenScore: 15420, location: 'Mumbai', rank: 1, streak: 45 },
+  { id: 'demo-2', name: 'GreenWarrior', avatar: '🌿', greenScore: 12350, location: 'Delhi', rank: 2, streak: 32 },
+  { id: 'demo-3', name: 'PlasticHunter', avatar: '🎯', greenScore: 10890, location: 'Bangalore', rank: 3, streak: 28 },
 ];
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function checkEarnedBadges(user: User): string[] {
-  const earned: string[] = [];
-  const b = user.badges;
-  if (!b.includes('first_scan')    && user.totalScans >= 1)    earned.push('first_scan');
-  if (!b.includes('scans_10')      && user.totalScans >= 10)   earned.push('scans_10');
-  if (!b.includes('scans_50')      && user.totalScans >= 50)   earned.push('scans_50');
-  if (!b.includes('scans_100')     && user.totalScans >= 100)  earned.push('scans_100');
-  if (!b.includes('streak_7')      && user.streak >= 7)        earned.push('streak_7');
-  if (!b.includes('streak_30')     && user.streak >= 30)       earned.push('streak_30');
-  if (!b.includes('krux_100')      && user.kruxBalance >= 100) earned.push('krux_100');
-  if (!b.includes('krux_500')      && user.kruxBalance >= 500) earned.push('krux_500');
-  if (!b.includes('eco_warrior')   && user.level >= 5)         earned.push('eco_warrior');
-  if (!b.includes('planet_savior') && user.level >= 10)        earned.push('planet_savior');
-  return earned;
+function mapProfileToUser(uid: string, email: string, profile: Record<string, any>): User {
+  return {
+    id: uid,
+    name: String(profile.name ?? 'Eco Hero'),
+    email: email || String(profile.email ?? ''),
+    avatar: String(profile.avatar ?? '🌱'),
+    kruxBalance: Number(profile.krux_balance ?? 0),
+    greenScore: Number(profile.green_score ?? 0),
+    streak: Number(profile.streak ?? 0),
+    lastScanDate: (profile.last_scan_date as string | null) ?? null,
+    totalScans: Number(profile.total_scans ?? 0),
+    co2Saved: Number(profile.co2_saved ?? 0),
+    waterSaved: Number(profile.water_saved ?? 0),
+    plasticRecycled: Number(profile.plastic_recycled ?? 0),
+    location: String(profile.location ?? 'India'),
+    rank: 0,
+    badges: Array.isArray(profile.badges) ? (profile.badges as string[]) : [],
+    challengeProgress: (profile.challenge_progress as Record<string, number>) ?? {},
+    lastChallengeReset: (profile.last_challenge_reset as string | null) ?? null,
+    streakFreezes: Number(profile.streak_freezes ?? 0),
+    lastSpinDate: (profile.last_spin_date as string | null) ?? null,
+    xp: Number(profile.xp ?? 0),
+    level: Number(profile.level ?? 1),
+    referralCode: String(profile.referral_code ?? uid.slice(0, 8).toUpperCase()),
+    referralCount: Number(profile.referral_count ?? 0),
+    referredBy: (profile.referred_by as string | null) ?? null,
+  };
 }
 
-// ──────────────────────────────────────────────────────────────────────────────
+let authUnsubscribe: Unsubscribe | null = null;
+let profileUnsubscribe: Unsubscribe | null = null;
+
+function clearSensitiveLocalCaches() {
+  try {
+    localStorage.removeItem('krux_scan_metadata');
+    localStorage.removeItem('krux_scan_history_v2');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface AppState {
+  user: User | null;
+  isAuthenticated: boolean;
+  authChecked: boolean;
+  emailVerified: boolean;
+  isLoading: boolean;
+
+  products: Product[];
+  cart: { productId: string; quantity: number }[];
+  orders: Order[];
+  leaderboard: LeaderboardEntry[];
+
+  activeTab: string;
+  showRewardAnimation: boolean;
+  newBadge: string | null;
+  levelUpTo: number | null;
+  darkMode: boolean;
+
+  login: (email: string, password: string) => Promise<{ success: boolean; error?: string }>;
+  signup: (name: string, email: string, password: string, location: string) => Promise<{ success: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ success: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  resendVerification: () => Promise<{ success: boolean; error?: string }>;
+  refreshEmailVerification: () => Promise<boolean>;
+
+  triggerRewardCelebration: () => void;
+
+  addToCart: (productId: string) => void;
+  removeFromCart: (productId: string) => void;
+  updateCartQuantity: (productId: string, quantity: number) => void;
+  checkout: (deliveryInfo: DeliveryInfo) => Promise<{ success: boolean; error?: string }>;
+
+  setActiveTab: (tab: string) => void;
+  dismissNewBadge: () => void;
+  dismissLevelUp: () => void;
+  toggleDarkMode: () => void;
+
+  buyStreakFreeze: () => Promise<{ success: boolean; error?: string }>;
+  spinWheelServer: () => Promise<{ prize: number; prizeIndex: number }>;
+  claimReferralCode: (code: string) => Promise<{ success: boolean; error?: string }>;
+  refreshLeaderboard: () => Promise<void>;
+
+  initializeApp: () => void;
+}
 
 export const useStore = create<AppState>()(
   persist(
     (set, get) => ({
-      // Initial State
       user: null,
       isAuthenticated: false,
+      authChecked: false,
+      emailVerified: false,
       isLoading: false,
-      scanRecords: [],
-      scanMetadataHistory: [],
       products: INITIAL_PRODUCTS,
       cart: [],
       orders: [],
-      leaderboard: MOCK_LEADERBOARD,
+      leaderboard: FALLBACK_LEADERBOARD,
       activeTab: 'home',
       showRewardAnimation: false,
-      pendingKrux: 0,
       newBadge: null,
       levelUpTo: null,
       darkMode: false,
 
-      // Auth Actions
-      login: async (email: string, password: string) => {
+      login: async (email, password) => {
         set({ isLoading: true });
-
-        // Validate inputs
         const parsed = loginSchema.safeParse({ email, password });
         if (!parsed.success) {
           set({ isLoading: false });
           return { success: false, error: parsed.error.issues[0].message };
         }
-
         try {
           const fbUser = await loginUser(parsed.data.email, parsed.data.password);
           const profile = await getProfile(fbUser.uid);
-          
-          if (profile) {
-            const userData: User = {
-              id: fbUser.uid,
-              name: profile.name as string,
-              email: fbUser.email ?? email,
-              avatar: profile.avatar as string,
-              kruxBalance: profile.krux_balance as number,
-              greenScore: profile.green_score as number,
-              streak: profile.streak as number,
-              lastScanDate: profile.last_scan_date as string | null,
-              totalScans: profile.total_scans as number,
-              co2Saved: Number(profile.co2_saved),
-              waterSaved: Number(profile.water_saved),
-              plasticRecycled: Number(profile.plastic_recycled),
-              location: profile.location as string,
-              rank: 0,
-              badges: (profile.badges as string[]) ?? [],
-              challengeProgress: (profile.challenge_progress as Record<string, number>) ?? {},
-              lastChallengeReset: profile.last_challenge_reset as string | null,
-              streakFreezes: profile.streak_freezes as number,
-              lastSpinDate: profile.last_spin_date as string | null,
-              xp: profile.xp as number,
-              level: profile.level as number,
-              referralCode: profile.referral_code as string,
-              referralCount: profile.referral_count as number,
-            };
-            set({ user: userData, isAuthenticated: true, isLoading: false });
-            return { success: true };
+          if (!profile) {
+            set({ isLoading: false });
+            return { success: false, error: 'Profile not found' };
           }
-          
+          set({
+            user: mapProfileToUser(fbUser.uid, fbUser.email ?? parsed.data.email, profile),
+            isAuthenticated: true,
+            emailVerified: fbUser.emailVerified,
+            isLoading: false,
+          });
+          return { success: true };
+        } catch (err: unknown) {
           set({ isLoading: false });
-          return { success: false, error: 'Profile not found' };
-        } catch (error: any) {
-          set({ isLoading: false });
-          return { success: false, error: error.message || 'Invalid email or password' };
+          const message = err instanceof Error ? err.message : 'Invalid email or password';
+          return { success: false, error: message };
         }
       },
 
-      logout: async () => {
-        try {
-          await logoutUser();
-        } catch (error) {
-          console.error("Logout failed", error);
-        }
-        set({ user: null, isAuthenticated: false, cart: [], activeTab: 'home' });
-      },
-
-      signup: async (name: string, email: string, password: string, location: string) => {
+      signup: async (name, email, password, location) => {
         set({ isLoading: true });
-
-        // Validate with password-strength rules
         const parsed = signupSchema.safeParse({ name, email, password, location });
         if (!parsed.success) {
           set({ isLoading: false });
           return { success: false, error: parsed.error.issues[0].message };
         }
-
         try {
-          const fbUser = await signupUser(parsed.data.name, parsed.data.email, parsed.data.password, parsed.data.location);
+          const fbUser = await signupUser(
+            parsed.data.name,
+            parsed.data.email,
+            parsed.data.password,
+            parsed.data.location,
+          );
           const profile = await getProfile(fbUser.uid);
-          
           if (profile) {
-            const userData: User = {
-              id: fbUser.uid,
-              name: profile.name as string,
-              email: fbUser.email ?? email,
-              avatar: profile.avatar as string,
-              kruxBalance: profile.krux_balance as number,
-              greenScore: profile.green_score as number,
-              streak: profile.streak as number,
-              lastScanDate: profile.last_scan_date as string | null,
-              totalScans: profile.total_scans as number,
-              co2Saved: Number(profile.co2_saved),
-              waterSaved: Number(profile.water_saved),
-              plasticRecycled: Number(profile.plastic_recycled),
-              location: profile.location as string,
-              rank: 0,
-              badges: (profile.badges as string[]) ?? [],
-              challengeProgress: (profile.challenge_progress as Record<string, number>) ?? {},
-              lastChallengeReset: profile.last_challenge_reset as string | null,
-              streakFreezes: profile.streak_freezes as number,
-              lastSpinDate: profile.last_spin_date as string | null,
-              xp: profile.xp as number,
-              level: profile.level as number,
-              referralCode: profile.referral_code as string,
-              referralCount: profile.referral_count as number,
-            };
-            set({ user: userData, isAuthenticated: true, isLoading: false });
+            set({
+              user: mapProfileToUser(fbUser.uid, fbUser.email ?? parsed.data.email, profile),
+              isAuthenticated: true,
+              emailVerified: fbUser.emailVerified,
+              isLoading: false,
+            });
             return { success: true };
           }
-          
           set({ isLoading: false });
           return { success: false, error: 'Sign up failed' };
-        } catch (error: any) {
+        } catch (err: unknown) {
           set({ isLoading: false });
-          return { success: false, error: error.message || 'Sign up failed' };
+          const message = err instanceof Error ? err.message : 'Sign up failed';
+          return { success: false, error: message };
         }
       },
 
-      // Scan Actions
-      addScan: async (plasticType: string, metadata: ScanMetadata, kruxEarned: number) => {
-        const { user, updateStreak, addXp, updateChallengeProgress } = get();
-        if (!user) return { success: false, message: 'Not authenticated' };
-
-        const fraudCheck = get().checkDuplicate(metadata);
-        if (fraudCheck.isFraud) {
-          return { success: false, message: `🚫 FRAUD DETECTED: ${fraudCheck.reason}` };
-        }
-
-        const newScan: ScanRecord = {
-          id: Date.now().toString(),
-          userId: user.id,
-          plasticType,
-          timestamp: Date.now(),
-          metadata,
-          kruxEarned,
-          verified: true,
-        };
-
-        set(state => ({
-          scanRecords: [...state.scanRecords, newScan],
-          scanMetadataHistory: [...state.scanMetadataHistory, metadata],
-        }));
-
-        set(state => ({
-          user: state.user ? {
-            ...state.user,
-            kruxBalance: state.user.kruxBalance + kruxEarned,
-            greenScore: state.user.greenScore + kruxEarned * 2,
-            totalScans: state.user.totalScans + 1,
-            co2Saved: state.user.co2Saved + 0.5,
-            waterSaved: state.user.waterSaved + 2,
-            plasticRecycled: state.user.plasticRecycled + 0.05,
-          } : null,
-        }));
-
-        const storedMetadata = localStorage.getItem('krux_scan_metadata');
-        const metadataList = storedMetadata ? JSON.parse(storedMetadata) : [];
-        metadataList.push(metadata);
-        localStorage.setItem('krux_scan_metadata', JSON.stringify(metadataList));
-
-        updateStreak();
-        addXp(25);
-        updateChallengeProgress('scan_3', 1);
-        updateChallengeProgress('earn_30', kruxEarned);
-        updateChallengeProgress('no_fraud', 1);
-        updateChallengeProgress('scan_20_week', 1);
-
-        // Check badges after all updates
-        const updatedUser = get().user;
-        if (updatedUser) {
-          const newBadges = checkEarnedBadges(updatedUser);
-          if (newBadges.length > 0) {
-            set(state => ({
-              user: state.user ? { ...state.user, badges: [...state.user.badges, ...newBadges] } : null,
-              newBadge: newBadges[0],
-            }));
+      loginWithGoogle: async () => {
+        set({ isLoading: true });
+        try {
+          const fbUser = await apiLoginWithGoogle();
+          if (!fbUser) {
+            // Redirecting
+            set({ isLoading: false });
+            return { success: true };
           }
-        }
-
-        return { success: true, message: `+${kruxEarned} KRUX earned!` };
-      },
-
-      checkDuplicate: (metadata: ScanMetadata) => {
-        const storedMetadata = localStorage.getItem('krux_scan_metadata');
-        const existingScans: ScanMetadata[] = storedMetadata ? JSON.parse(storedMetadata) : [];
-        return checkForFraud(metadata, existingScans);
-      },
-
-      // Coin Actions
-      addKrux: (amount: number) => {
-        set(state => ({
-          user: state.user ? { ...state.user, kruxBalance: state.user.kruxBalance + amount } : null,
-          showRewardAnimation: true,
-        }));
-        setTimeout(() => set({ showRewardAnimation: false }), 600);
-        const u = get().user;
-        if (u) {
-          const newBadges = checkEarnedBadges(u);
-          if (newBadges.length > 0) {
-            set(state => ({
-              user: state.user ? { ...state.user, badges: [...state.user.badges, ...newBadges] } : null,
-              newBadge: newBadges[0],
-            }));
+          const profile = await getProfile(fbUser.uid);
+          if (profile) {
+            set({
+              user: mapProfileToUser(fbUser.uid, fbUser.email ?? '', profile),
+              isAuthenticated: true,
+              emailVerified: true,
+              isLoading: false,
+            });
+          } else {
+            set({ isLoading: false });
           }
+          return { success: true };
+        } catch (err: unknown) {
+          set({ isLoading: false });
+          const message = err instanceof Error ? err.message : 'Google sign-in failed';
+          return { success: false, error: message };
         }
       },
 
-      deductKrux: (amount: number) => {
-        const { user } = get();
-        if (!user || user.kruxBalance < amount) return false;
-        set(state => ({
-          user: state.user ? { ...state.user, kruxBalance: state.user.kruxBalance - amount } : null,
-        }));
-        return true;
+      logout: async () => {
+        if (profileUnsubscribe) {
+          profileUnsubscribe();
+          profileUnsubscribe = null;
+        }
+        clearSensitiveLocalCaches();
+        try {
+          await logoutUser();
+        } catch (err) {
+          console.error('Logout error:', err);
+        }
+        set({
+          user: null,
+          isAuthenticated: false,
+          emailVerified: false,
+          cart: [],
+          orders: [],
+          activeTab: 'home',
+        });
       },
 
-      setOptimisticKrux: (amount: number) => { set({ pendingKrux: amount }); },
-
-      revertOptimisticKrux: (amount: number) => {
-        set(state => ({
-          user: state.user ? { ...state.user, kruxBalance: state.user.kruxBalance - amount } : null,
-          pendingKrux: 0,
-        }));
+      resendVerification: async () => {
+        try {
+          await resendVerificationEmail();
+          return { success: true };
+        } catch (err: unknown) {
+          return {
+            success: false,
+            error: err instanceof Error ? err.message : 'Could not send verification email',
+          };
+        }
       },
 
-      // Marketplace Actions
-      addToCart: (productId: string) => {
-        set(state => {
-          const existing = state.cart.find(item => item.productId === productId);
+      refreshEmailVerification: async () => {
+        try {
+          const refreshed = await reloadCurrentUser();
+          const verified = Boolean(refreshed?.emailVerified);
+          set({ emailVerified: verified });
+          if (verified) {
+            await performServerAction({ type: 'daily_login' }).catch(() => undefined);
+          }
+          return verified;
+        } catch {
+          return false;
+        }
+      },
+
+      triggerRewardCelebration: () => {
+        set({ showRewardAnimation: true });
+        setTimeout(() => set({ showRewardAnimation: false }), 700);
+      },
+
+      addToCart: (productId) => {
+        set((state) => {
+          const product = state.products.find((p) => p.id === productId);
+          if (!product) return state;
+          const existing = state.cart.find((item) => item.productId === productId);
           if (existing) {
-            return { cart: state.cart.map(item => item.productId === productId ? { ...item, quantity: item.quantity + 1 } : item) };
+            const nextQty = Math.min(product.stock, existing.quantity + 1);
+            return {
+              cart: state.cart.map((item) =>
+                item.productId === productId ? { ...item, quantity: nextQty } : item,
+              ),
+            };
           }
           return { cart: [...state.cart, { productId, quantity: 1 }] };
         });
       },
 
-      removeFromCart: (productId: string) => {
-        set(state => ({ cart: state.cart.filter(item => item.productId !== productId) }));
+      removeFromCart: (productId) => {
+        set((state) => ({
+          cart: state.cart.filter((item) => item.productId !== productId),
+        }));
       },
 
-      updateCartQuantity: (productId: string, quantity: number) => {
-        if (quantity <= 0) { get().removeFromCart(productId); return; }
-        set(state => ({ cart: state.cart.map(item => item.productId === productId ? { ...item, quantity } : item) }));
+      updateCartQuantity: (productId, quantity) => {
+        const cleanQty = Number.isFinite(quantity) ? Math.floor(quantity) : 0;
+        if (cleanQty <= 0) {
+          get().removeFromCart(productId);
+          return;
+        }
+        const product = get().products.find((p) => p.id === productId);
+        const capped = Math.min(cleanQty, product?.stock ?? 50, 50);
+        set((state) => ({
+          cart: state.cart.map((item) =>
+            item.productId === productId ? { ...item, quantity: capped } : item,
+          ),
+        }));
       },
 
-      checkout: async (deliveryInfo: DeliveryInfo) => {
-        const { cart, products, user, deductKrux } = get();
-        if (!user || cart.length === 0) return false;
+      checkout: async (deliveryInfo) => {
+        const { cart, user } = get();
+        if (!user || cart.length === 0) {
+          return { success: false, error: 'Cart is empty' };
+        }
+        const parsedDelivery = deliveryInfoSchema.safeParse(deliveryInfo);
+        if (!parsedDelivery.success) {
+          return { success: false, error: parsedDelivery.error.issues[0].message };
+        }
 
-        const total = cart.reduce((sum, item) => {
-          const product = products.find(p => p.id === item.productId);
-          return sum + (product ? product.price * item.quantity : 0);
-        }, 0);
-
-        if (!deductKrux(total)) return false;
-
-        const newOrder: Order = {
-          id: Date.now().toString(),
-          products: [...cart],
-          total,
-          deliveryInfo,
-          status: 'confirmed',
-          createdAt: Date.now(),
-        };
-
-        set(state => ({ orders: [...state.orders, newOrder], cart: [], showRewardAnimation: true }));
-        setTimeout(() => set({ showRewardAnimation: false }), 600);
-        return true;
+        try {
+          const result = await performServerAction<{ order: Order; newBalance: number }>({
+            type: 'checkout',
+            items: cart.map((c) => ({
+              productId: c.productId,
+              quantity: Math.max(1, Math.floor(c.quantity)),
+            })),
+            deliveryInfo: parsedDelivery.data,
+          });
+          set((state) => ({
+            orders: [result.order, ...state.orders],
+            cart: [],
+            user: state.user ? { ...state.user, kruxBalance: result.newBalance } : null,
+          }));
+          get().triggerRewardCelebration();
+          return { success: true };
+        } catch (err: unknown) {
+          return {
+            success: false,
+            error: err instanceof Error ? err.message : 'Checkout failed',
+          };
+        }
       },
 
-      // UI Actions
-      setActiveTab: (tab: string) => set({ activeTab: tab }),
-      setShowRewardAnimation: (show: boolean) => set({ showRewardAnimation: show }),
-      setLoading: (loading: boolean) => set({ isLoading: loading }),
+      setActiveTab: (tab) => set({ activeTab: tab }),
       dismissNewBadge: () => set({ newBadge: null }),
       dismissLevelUp: () => set({ levelUpTo: null }),
-      toggleDarkMode: () => set(state => ({ darkMode: !state.darkMode })),
+      toggleDarkMode: () => set((state) => ({ darkMode: !state.darkMode })),
 
-      // Streak & Freeze
-      updateStreak: () => {
-        const { user } = get();
-        if (!user) return;
-
-        const today = new Date().toDateString();
-        const lastScan = user.lastScanDate;
-        let newStreak = user.streak;
-
-        if (lastScan) {
-          const lastDate = new Date(lastScan);
-          const yesterday = new Date();
-          yesterday.setDate(yesterday.getDate() - 1);
-
-          if (lastDate.toDateString() === yesterday.toDateString()) {
-            newStreak = user.streak + 1;
-          } else if (lastDate.toDateString() !== today) {
-            // Missed a day - use freeze if available
-            if (user.streakFreezes > 0) {
-              set(state => ({
-                user: state.user ? { ...state.user, streakFreezes: state.user.streakFreezes - 1 } : null,
-              }));
-            } else {
-              newStreak = 1;
-            }
-          }
-        } else {
-          newStreak = 1;
-        }
-
-        set(state => ({
-          user: state.user ? { ...state.user, streak: newStreak, lastScanDate: today } : null,
-        }));
-
-        const updated = get().user;
-        if (updated) {
-          const newBadges = checkEarnedBadges(updated);
-          if (newBadges.length > 0) {
-            set(state => ({
-              user: state.user ? { ...state.user, badges: [...state.user.badges, ...newBadges] } : null,
-              newBadge: newBadges[0],
-            }));
-          }
-        }
-      },
-
-      buyStreakFreeze: () => {
-        const { user, deductKrux } = get();
-        if (!user || user.streakFreezes >= 3) return false;
-        if (!deductKrux(50)) return false;
-        set(state => ({
-          user: state.user ? { ...state.user, streakFreezes: state.user.streakFreezes + 1 } : null,
-        }));
-        return true;
-      },
-
-      // Spin Wheel
-      spinWheel: () => {
-        const { user, addKrux, addXp } = get();
-        if (!user) return null;
-
-        const today = new Date().toDateString();
-        if (user.lastSpinDate === today) return null;
-
-        const prizes = [5, 10, 15, 20, 25, 30, 50, 100];
-        const prize = prizes[Math.floor(Math.random() * prizes.length)];
-
-        set(state => ({
-          user: state.user ? { ...state.user, lastSpinDate: today } : null,
-        }));
-
-        addKrux(prize);
-        addXp(10);
-        return prize;
-      },
-
-      claimSpinReward: (prize: number) => {
-        const today = new Date().toDateString();
-        set(state => ({
-          user: state.user ? { ...state.user, lastSpinDate: today } : null,
-        }));
-        get().addKrux(prize);
-        get().addXp(10);
-      },
-
-      // XP / Level
-      addXp: (amount: number) => {
-        const { user } = get();
-        if (!user) return;
-        const newXp = user.xp + amount;
-        const oldLevel = user.level;
-        const newLevel = computeLevel(newXp);
-
-        set(state => ({
-          user: state.user ? { ...state.user, xp: newXp, level: newLevel } : null,
-        }));
-
-        if (newLevel > oldLevel) {
-          set({ levelUpTo: newLevel });
-          setTimeout(() => set({ levelUpTo: null }), 4000);
-          const u = get().user;
-          if (u) {
-            const newBadges = checkEarnedBadges(u);
-            if (newBadges.length > 0) {
-              set(state => ({
-                user: state.user ? { ...state.user, badges: [...state.user.badges, ...newBadges] } : null,
-                newBadge: newBadges[0],
-              }));
-            }
-          }
-        }
-      },
-
-      // Challenges
-      updateChallengeProgress: (challengeId: string, delta: number) => {
-        const { user } = get();
-        if (!user) return;
-        get().resetChallengesIfNeeded();
-        const current = user.challengeProgress[challengeId] || 0;
-
-        const allChallenges = [...DAILY_CHALLENGES, WEEKLY_CHALLENGE];
-        const challenge = allChallenges.find(c => c.id === challengeId);
-        if (!challenge) return;
-
-        const newVal = current + delta;
-        const wasComplete = current >= challenge.target;
-        const nowComplete = newVal >= challenge.target;
-
-        set(state => ({
-          user: state.user ? {
-            ...state.user,
-            challengeProgress: { ...state.user.challengeProgress, [challengeId]: newVal },
-            kruxBalance: !wasComplete && nowComplete ? state.user.kruxBalance + challenge.reward : state.user.kruxBalance,
-          } : null,
-        }));
-
-        if (!wasComplete && nowComplete) {
-          get().addXp(20);
-        }
-      },
-
-      resetChallengesIfNeeded: () => {
-        const { user } = get();
-        if (!user) return;
-        const today = new Date().toDateString();
-        if (user.lastChallengeReset !== today) {
-          const weeklyProgress = user.challengeProgress[WEEKLY_CHALLENGE.id] || 0;
-          const isNewWeek = (() => {
-            if (!user.lastChallengeReset) return true;
-            const last = new Date(user.lastChallengeReset);
-            const now = new Date();
-            return now.getDay() < last.getDay() || (now.getTime() - last.getTime()) >= 7 * 86400000;
-          })();
-          const newProgress: Record<string, number> = {};
-          DAILY_CHALLENGES.forEach(c => { newProgress[c.id] = 0; });
-          newProgress[WEEKLY_CHALLENGE.id] = isNewWeek ? 0 : weeklyProgress;
-          set(state => ({
-            user: state.user ? { ...state.user, challengeProgress: newProgress, lastChallengeReset: today } : null,
+      buyStreakFreeze: async () => {
+        try {
+          const res = await performServerAction<{ newBalance: number; streakFreezes: number }>({
+            type: 'buy_streak_freeze',
+          });
+          set((state) => ({
+            user: state.user
+              ? { ...state.user, kruxBalance: res.newBalance, streakFreezes: res.streakFreezes }
+              : null,
           }));
+          return { success: true };
+        } catch (err: unknown) {
+          return {
+            success: false,
+            error: err instanceof Error ? err.message : 'Could not buy streak freeze',
+          };
         }
       },
 
-      // Referral
-      registerReferral: () => {
-        set(state => ({
-          user: state.user ? {
-            ...state.user,
-            referralCount: state.user.referralCount + 1,
-            kruxBalance: state.user.kruxBalance + 50,
-          } : null,
+      spinWheelServer: async () => {
+        const res = await performServerAction<{
+          prize: number;
+          prizeIndex: number;
+          newBalance: number;
+          newXp: number;
+          newLevel: number;
+        }>({ type: 'spin_wheel' });
+
+        const todayKey = new Date().toISOString().slice(0, 10);
+        set((state) => ({
+          user: state.user
+            ? {
+                ...state.user,
+                kruxBalance: res.newBalance,
+                xp: res.newXp,
+                level: res.newLevel,
+                lastSpinDate: todayKey,
+              }
+            : null,
         }));
-        get().addXp(50);
+        return { prize: res.prize, prizeIndex: res.prizeIndex };
       },
 
-      // Initialize
+      claimReferralCode: async (code) => {
+        try {
+          const res = await performServerAction<{ newBalance: number }>({
+            type: 'claim_referral',
+            referral_code: code.trim().toUpperCase(),
+          });
+          set((state) => ({
+            user: state.user
+              ? { ...state.user, kruxBalance: res.newBalance, referredBy: 'claimed' }
+              : null,
+          }));
+          get().triggerRewardCelebration();
+          return { success: true };
+        } catch (err: unknown) {
+          return {
+            success: false,
+            error: err instanceof Error ? err.message : 'Invalid referral code',
+          };
+        }
+      },
+
+      refreshLeaderboard: async () => {
+        try {
+          const rows = await getLeaderboard(20);
+          if (rows.length > 0) {
+            const entries: LeaderboardEntry[] = rows.map((r: Record<string, any>, i: number) => ({
+              id: String(r.id),
+              name: String(r.name ?? 'Eco Hero'),
+              avatar: String(r.avatar ?? '🌱'),
+              greenScore: Number(r.green_score ?? 0),
+              location: String(r.location ?? 'India'),
+              rank: i + 1,
+              streak: Number(r.streak ?? 0),
+            }));
+            set({ leaderboard: entries });
+          }
+        } catch {
+          // Keep fallback leaderboard if offline/unpopulated
+        }
+      },
+
       initializeApp: () => {
-        onAuthChange(async (firebaseUser) => {
-          if (firebaseUser) {
+        if (authUnsubscribe) return;
+
+        void checkGoogleRedirectResult().catch(() => undefined);
+
+        authUnsubscribe = onAuthChange(async (firebaseUser) => {
+          if (profileUnsubscribe) {
+            profileUnsubscribe();
+            profileUnsubscribe = null;
+          }
+
+          if (!firebaseUser) {
+            clearSensitiveLocalCaches();
+            set({
+              isAuthenticated: false,
+              emailVerified: false,
+              user: null,
+              orders: [],
+              authChecked: true,
+            });
+            return;
+          }
+
+          try {
+            const isGoogle = firebaseUser.providerData.some(
+              (p) => p.providerId === 'google.com',
+            );
+            const verified = firebaseUser.emailVerified || isGoogle;
             const profile = await getProfile(firebaseUser.uid);
+
             if (profile) {
-              const userData: User = {
-                id: firebaseUser.uid,
-                name: profile.name as string,
-                email: firebaseUser.email ?? '',
-                avatar: profile.avatar as string,
-                kruxBalance: profile.krux_balance as number,
-                greenScore: profile.green_score as number,
-                streak: profile.streak as number,
-                lastScanDate: profile.last_scan_date as string | null,
-                totalScans: profile.total_scans as number,
-                co2Saved: Number(profile.co2_saved),
-                waterSaved: Number(profile.water_saved),
-                plasticRecycled: Number(profile.plastic_recycled),
-                location: profile.location as string,
-                rank: 0,
-                badges: (profile.badges as string[]) ?? [],
-                challengeProgress: (profile.challenge_progress as Record<string, number>) ?? {},
-                lastChallengeReset: profile.last_challenge_reset as string | null,
-                streakFreezes: profile.streak_freezes as number,
-                lastSpinDate: profile.last_spin_date as string | null,
-                xp: profile.xp as number,
-                level: profile.level as number,
-                referralCode: profile.referral_code as string,
-                referralCount: profile.referral_count as number,
-              };
-              set({ isAuthenticated: true, user: userData });
-              // Listen for real-time profile updates (balance changes, streak, etc.)
-              listenProfile(firebaseUser.uid, (updatedProfile) => {
-                set(state => ({
-                  user: state.user ? {
-                    ...state.user,
-                    kruxBalance: updatedProfile.krux_balance,
-                    greenScore: updatedProfile.green_score,
-                    streak: updatedProfile.streak,
-                    totalScans: updatedProfile.total_scans,
-                    co2Saved: updatedProfile.co2_saved,
-                    waterSaved: updatedProfile.water_saved,
-                    plasticRecycled: updatedProfile.plastic_recycled,
-                    xp: updatedProfile.xp,
-                    level: updatedProfile.level,
-                    badges: updatedProfile.badges ?? [],
-                  } : null
-                }));
+              set({
+                isAuthenticated: true,
+                emailVerified: verified,
+                user: mapProfileToUser(firebaseUser.uid, firebaseUser.email ?? '', profile),
+                authChecked: true,
+              });
+            } else {
+              set({
+                isAuthenticated: true,
+                emailVerified: verified,
+                authChecked: true,
               });
             }
-          } else {
-            set({ isAuthenticated: false, user: null });
+
+            profileUnsubscribe = listenProfile(firebaseUser.uid, (updatedProfile) => {
+              set((state) => {
+                const prevUser = state.user;
+                const mapped = mapProfileToUser(
+                  firebaseUser.uid,
+                  firebaseUser.email ?? '',
+                  updatedProfile,
+                );
+                const levelUpTo =
+                  prevUser && mapped.level > prevUser.level ? mapped.level : state.levelUpTo;
+                const newBadge =
+                  prevUser && mapped.badges.length > prevUser.badges.length
+                    ? mapped.badges[mapped.badges.length - 1]
+                    : state.newBadge;
+
+                return { user: mapped, levelUpTo, newBadge };
+              });
+            });
+
+            if (verified) {
+              void performServerAction({ type: 'daily_login' }).catch(() => undefined);
+            }
+            void get().refreshLeaderboard();
+            void getUserOrders(firebaseUser.uid)
+              .then((orders) => set({ orders }))
+              .catch(() => undefined);
+          } catch (err) {
+            console.error('[Store] Initialization error:', err);
+            set({ authChecked: true });
           }
         });
-        
-        const storedMetadata = localStorage.getItem('krux_scan_metadata');
-        if (storedMetadata) {
-          set({ scanMetadataHistory: JSON.parse(storedMetadata) });
-        }
-        get().resetChallengesIfNeeded();
-        get().addXp(5); // daily login XP
       },
     }),
     {
-      name: 'krux-storage',
+      name: 'krux-preferences',
       partialize: (state) => ({
-        user: state.user,
-        isAuthenticated: state.isAuthenticated,
-        scanRecords: state.scanRecords,
-        scanMetadataHistory: state.scanMetadataHistory,
-        cart: state.cart,
-        orders: state.orders,
         darkMode: state.darkMode,
       }),
-    }
-  )
+    },
+  ),
 );

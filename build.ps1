@@ -1,1 +1,15 @@
-npm run build; npx cap sync android; $env:JAVA_HOME="E:\scratch\jdk21\jdk-21.0.4+7"; cd android; ./gradlew assembleDebug; cd ..; cp android/app/build/outputs/apk/debug/app-debug.apk E:\krux-main\KRUX-app.apk
+$ErrorActionPreference = "Stop"
+
+npm run build
+npx cap sync android
+
+if (-not $env:JAVA_HOME) {
+    Write-Host "JAVA_HOME is not set; using default system Java."
+}
+
+Push-Location android
+try {
+    ./gradlew assembleDebug
+} finally {
+    Pop-Location
+}

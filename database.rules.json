@@ -1,0 +1,26 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "bins": {
+      "$binId": {
+        ".read": "auth != null",
+        ".write": false
+      }
+    },
+    "drop_events": {
+      "$sessionId": {
+        ".read": "auth != null && data.child('user_id').val() === auth.uid",
+        ".write": false
+      }
+    },
+    "scan_commands": {
+      ".read": false,
+      ".write": false
+    },
+    "active_sessions": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}

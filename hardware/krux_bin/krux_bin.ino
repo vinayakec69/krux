@@ -11,10 +11,11 @@
 // ============================================================
 //  CREDENTIALS
 // ============================================================
-#define WIFI_SSID       "krish"
-#define WIFI_PASSWORD   "okkrishfine"
-#define API_KEY         "AIzaSyDUs4meTrtJKgNLy-YvRiufFX5NjymB-SM"
-#define DATABASE_URL    "krux-ee1df-default-rtdb.firebaseio.com"
+// LEGACY PROTOTYPE: Use hardware/KRUX_Bin_Controller_Fixed/KRUX_Bin_Controller_Fixed.ino for production
+#define WIFI_SSID       "YOUR_WIFI_SSID"
+#define WIFI_PASSWORD   "YOUR_WIFI_PASSWORD"
+#define API_KEY         "YOUR_FIREBASE_WEB_API_KEY"
+#define DATABASE_URL    "your-project-default-rtdb.firebaseio.com"
 #define BIN_ID          "KRUX_BIN_001"
 
 // ============================================================

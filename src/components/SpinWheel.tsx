@@ -12,22 +12,22 @@ const CONFETTI_PARTICLE_COUNT = 45;
 const CONFETTI_GRAVITY = 0.18;
 const CONFETTI_FADE_RATE = 0.016;
 
-// Monochromatic green segments (light → dark)
+// Alternating ivory & dark green segments with neon highlight on top prize
 const SEGMENT_COLORS = [
-  '#F0FDF4', // green-50
-  '#DCFCE7', // green-100
-  '#BBF7D0', // green-200
-  '#86EFAC', // green-300
-  '#4ADE80', // green-400
-  '#22C55E', // green-500
-  '#16A34A', // green-600
-  '#15803D', // green-700
+  '#FAF8F0', // ivory
+  '#0B3B24', // dark green
+  '#FFFDF7', // light ivory
+  '#14532D', // forest dark green
+  '#FAF8F0', // ivory
+  '#0B3B24', // dark green
+  '#14532D', // forest dark green
+  '#39FF14', // neon green (100 KRUX)
 ];
 
-// Text: dark on light segments, white on dark segments
+// Text: dark green on ivory/neon segments, ivory on dark green segments
 const TEXT_COLORS = [
-  '#14532D', '#14532D', '#14532D', '#14532D',
-  '#14532D', '#FFFFFF', '#FFFFFF', '#FFFFFF',
+  '#0B3B24', '#FAF8F0', '#0B3B24', '#FAF8F0',
+  '#0B3B24', '#FAF8F0', '#FAF8F0', '#0B3B24',
 ];
 
 const SEGMENTS = PRIZES.length;
@@ -46,13 +46,14 @@ function easeOutQuartic(t: number): number {
 }
 
 export const SpinWheel: React.FC = () => {
-  const { user, claimSpinReward } = useStore();
+  const { user, spinWheelServer } = useStore();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const confettiCanvasRef = useRef<HTMLCanvasElement>(null);
   const angleRef = useRef(0);
   const animFrameRef = useRef<number>(0);
   const pointerScaleRef = useRef(1);
   const pointerFrameRef = useRef<number>(0);
+  const spinningRef = useRef(false);
 
   const [spinning, setSpinning] = useState(false);
   const [result, setResult] = useState<number | null>(null);
@@ -60,19 +61,27 @@ export const SpinWheel: React.FC = () => {
   const [showPrize, setShowPrize] = useState(false);
   const [timeLeft, setTimeLeft] = useState('');
   const [winSegment, setWinSegment] = useState<number | null>(null);
+  const [spinError, setSpinError] = useState<string | null>(null);
   const [, forceUpdate] = useState(0);
 
-  const today = new Date().toDateString();
-  const alreadySpun = user?.lastSpinDate === today;
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const alreadySpun =
+    user?.lastSpinDate === todayUtc || user?.lastSpinDate === new Date().toDateString();
 
-  // Countdown timer
+  // Countdown timer to UTC midnight
   useEffect(() => {
     if (!alreadySpun) return;
     const updateTimer = () => {
       const now = new Date();
-      const midnight = new Date();
-      midnight.setHours(24, 0, 0, 0);
-      const diff = midnight.getTime() - now.getTime();
+      const nextUtcMidnight = Date.UTC(
+        now.getUTCFullYear(),
+        now.getUTCMonth(),
+        now.getUTCDate() + 1,
+        0,
+        0,
+        0,
+      );
+      const diff = Math.max(0, nextUtcMidnight - now.getTime());
       const hours = Math.floor(diff / 3600000);
       const minutes = Math.floor((diff % 3600000) / 60000);
       setTimeLeft(`${hours}h ${minutes}m`);
@@ -98,9 +107,11 @@ export const SpinWheel: React.FC = () => {
     ctx.save();
     ctx.beginPath();
     ctx.arc(cx, cy, r + 5, 0, 2 * Math.PI);
-    ctx.fillStyle = 'rgba(34,197,94,0.12)';
+    ctx.fillStyle = 'rgba(57, 255, 20, 0.16)';
     ctx.fill();
     ctx.restore();
+
+    const dimmed = alreadySpun && !spinningRef.current && highlightSegment === null;
 
     // Draw segments
     for (let i = 0; i < SEGMENTS; i++) {
@@ -114,27 +125,27 @@ export const SpinWheel: React.FC = () => {
       ctx.arc(cx, cy, r, start, end);
       ctx.closePath();
 
-      if (alreadySpun && highlightSegment === null) {
-        ctx.fillStyle = '#D1D5DB';
-        ctx.globalAlpha = 0.5;
+      if (dimmed) {
+        ctx.fillStyle = '#D4E2D4';
+        ctx.globalAlpha = 0.55;
       } else if (isHighlighted) {
         ctx.fillStyle = SEGMENT_COLORS[i];
-        ctx.shadowColor = '#22C55E';
+        ctx.shadowColor = '#39FF14';
         ctx.shadowBlur = 20;
       } else {
         ctx.fillStyle = SEGMENT_COLORS[i];
       }
       ctx.fill();
-      ctx.strokeStyle = '#FFFFFF';
+      ctx.strokeStyle = '#39FF14';
       ctx.lineWidth = 1.5;
       ctx.stroke();
       ctx.restore();
 
       // Prize label
       ctx.save();
-      if (alreadySpun && highlightSegment === null) {
-        ctx.globalAlpha = 0.5;
-        ctx.fillStyle = '#6B7280';
+      if (dimmed) {
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = '#0B3B24';
       } else {
         ctx.fillStyle = TEXT_COLORS[i];
       }
@@ -157,7 +168,7 @@ export const SpinWheel: React.FC = () => {
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
-      ctx.strokeStyle = '#FFFFFF';
+      ctx.strokeStyle = '#FAF8F0';
       ctx.lineWidth = 2;
       ctx.stroke();
     }
@@ -168,14 +179,14 @@ export const SpinWheel: React.FC = () => {
     ctx.beginPath();
     ctx.arc(cx, cy, 24, 0, 2 * Math.PI);
     const grad = ctx.createRadialGradient(cx - 4, cy - 4, 2, cx, cy, 24);
-    grad.addColorStop(0, '#F0FDF4');
-    grad.addColorStop(1, '#DCFCE7');
+    grad.addColorStop(0, '#14532D');
+    grad.addColorStop(1, '#0B3B24');
     ctx.fillStyle = grad;
     ctx.fill();
-    ctx.strokeStyle = '#22C55E';
+    ctx.strokeStyle = '#39FF14';
     ctx.lineWidth = 2.5;
     ctx.stroke();
-    ctx.fillStyle = '#15803D';
+    ctx.fillStyle = '#39FF14';
     ctx.font = 'bold 8px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -187,14 +198,14 @@ export const SpinWheel: React.FC = () => {
     ctx.save();
     ctx.translate(cx, cy - r - 4);
     ctx.scale(pScale, pScale);
-    ctx.shadowColor = '#22C55E';
-    ctx.shadowBlur = 10;
+    ctx.shadowColor = '#39FF14';
+    ctx.shadowBlur = 12;
     ctx.beginPath();
     ctx.moveTo(0, 8);           // tip (pointing down)
     ctx.lineTo(-10, -10);       // left
     ctx.lineTo(10, -10);        // right
     ctx.closePath();
-    ctx.fillStyle = '#16A34A';
+    ctx.fillStyle = '#39FF14';
     ctx.fill();
     ctx.restore();
   }, [alreadySpun]);
@@ -272,26 +283,32 @@ export const SpinWheel: React.FC = () => {
     pointerFrameRef.current = requestAnimationFrame(tick);
   };
 
-  const handleSpin = () => {
+  const handleSpin = async () => {
     if (spinning || alreadySpun) return;
     setResult(null);
     setShowPrize(false);
     setPrizeCount(0);
     setWinSegment(null);
+    setSpinError(null);
+    spinningRef.current = true;
     setSpinning(true);
 
-    // Pre-determine prize and target angle
-    const prizeIndex = Math.floor(Math.random() * SEGMENTS);
-    const prize = PRIZES[prizeIndex];
+    let prizeIndex = 0;
+    let prize = PRIZES[0];
+    try {
+      const serverOutcome = await spinWheelServer();
+      prizeIndex = Math.max(0, Math.min(SEGMENTS - 1, serverOutcome.prizeIndex));
+      prize = serverOutcome.prize;
+    } catch (err) {
+      spinningRef.current = false;
+      setSpinning(false);
+      setSpinError(err instanceof Error ? err.message : 'Unable to spin right now');
+      return;
+    }
 
-    // The pointer is at the top (angle = -π/2 in canvas coords).
-    // Segment i center is at: angle + (i + 0.5) * segmentAngle
-    // We want: targetAngle + (prizeIndex + 0.5) * segmentAngle ≡ -π/2 (mod 2π)
-    // => targetAngle = -π/2 - (prizeIndex + 0.5) * segmentAngle
     const extraSpins = MIN_EXTRA_SPINS + Math.random() * EXTRA_SPINS_RANGE;
     const desiredAngle = -Math.PI / 2 - (prizeIndex + 0.5) * SEGMENT_ANGLE;
     const startAngle = angleRef.current;
-    // Find target that is desiredAngle + k*2π, k chosen so we spin forward by ~extraSpins turns
     const turnsNeeded = Math.ceil((startAngle - desiredAngle) / (2 * Math.PI)) + extraSpins;
     const targetAngle = desiredAngle + turnsNeeded * 2 * Math.PI;
 
@@ -307,8 +324,6 @@ export const SpinWheel: React.FC = () => {
       angleRef.current = current;
       drawWheel(current, null);
 
-      // Detect segment crossings for tick effect
-      // Which segment is at the pointer (top = -π/2)?
       const relAngle = ((-Math.PI / 2 - current) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
       const currentSeg = Math.floor(relAngle / SEGMENT_ANGLE) % SEGMENTS;
       if (currentSeg !== lastSegment && t > 0.05 && t < 0.95) {
@@ -320,17 +335,14 @@ export const SpinWheel: React.FC = () => {
         animFrameRef.current = requestAnimationFrame(animate);
       } else {
         angleRef.current = targetAngle;
+        spinningRef.current = false;
         setSpinning(false);
         setWinSegment(prizeIndex);
-        // Pointer big bounce on stop
         animatePointerBounce(true);
-        // Claim reward
-        claimSpinReward(prize);
         setResult(prize);
         setShowPrize(true);
         launchConfetti();
         forceUpdate(n => n + 1);
-        // Count-up animation
         let count = 0;
         const step = Math.max(1, Math.ceil(prize / 20));
         const countInterval = setInterval(() => {
@@ -351,11 +363,11 @@ export const SpinWheel: React.FC = () => {
   }, []);
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-gray-200 dark:border-gray-800 shadow-sm p-4">
+    <div className="bg-[#FFFDF7] rounded-2xl border border-[#D4E2D4] shadow-sm p-4">
       <div className="flex items-center justify-between mb-3">
-        <h3 className="text-gray-900 dark:text-white font-bold">🎡 Daily Spin</h3>
+        <h3 className="text-[#0B3B24] font-bold">🎡 Daily Spin</h3>
         {alreadySpun && (
-          <div className="flex items-center gap-1 text-gray-400 dark:text-gray-500 text-xs">
+          <div className="flex items-center gap-1 text-[#14532D]/70 text-xs">
             <span>⏳</span>
             <span>Next spin in {timeLeft}</span>
           </div>
@@ -370,7 +382,7 @@ export const SpinWheel: React.FC = () => {
             width={240}
             height={240}
             className="absolute inset-0"
-            style={{ opacity: alreadySpun && !winSegment ? 0.5 : 1 }}
+            style={{ opacity: alreadySpun && !spinning && !winSegment ? 0.55 : 1 }}
           />
           {/* Confetti overlay */}
           <canvas
@@ -384,21 +396,25 @@ export const SpinWheel: React.FC = () => {
         {/* Prize reveal */}
         {showPrize && result !== null && (
           <div className="flex flex-col items-center gap-1 pop">
-            <div className="flex items-center gap-2 text-green-600 font-bold text-2xl">
-              <Zap className="w-6 h-6" />
+            <div className="flex items-center gap-2 text-[#0B3B24] font-bold text-2xl">
+              <Zap className="w-6 h-6 text-[#39FF14] fill-[#39FF14]" />
               +{prizeCount} KRUX!
             </div>
-            <p className="text-gray-500 text-sm">Added to your balance 🎉</p>
+            <p className="text-[#14532D]/70 text-sm">Added to your balance 🎉</p>
           </div>
         )}
 
         {/* Cooldown breathing timer */}
-        {alreadySpun && !showPrize && (
+        {alreadySpun && !spinning && !showPrize && (
           <div className="text-center">
-            <p className="text-gray-400 text-sm animate-pulse">
+            <p className="text-[#14532D]/70 text-sm animate-pulse">
               ⏳ Next spin in {timeLeft}
             </p>
           </div>
+        )}
+
+        {spinError && (
+          <p className="text-red-600 text-xs text-center px-2">{spinError}</p>
         )}
 
         <button
@@ -406,8 +422,8 @@ export const SpinWheel: React.FC = () => {
           disabled={spinning || alreadySpun}
           className={`w-full py-3 rounded-xl font-bold transition-all duration-300 ${
             spinning || alreadySpun
-              ? 'bg-gray-100 dark:bg-slate-800 text-gray-400 dark:text-gray-500 cursor-not-allowed'
-              : 'bg-green-500 hover:bg-green-600 text-white pop-out-btn'
+              ? 'bg-[#E6EDE5] text-[#14532D]/50 cursor-not-allowed'
+              : 'bg-[#0B3B24] hover:bg-[#14532D] border border-[#39FF14]/50 text-[#FAF8F0] pop-out-btn'
           }`}
         >
           {spinning ? '🌀 Spinning...' : alreadySpun ? '✅ Spun Today' : '🎰 Spin Now!'}
